@@ -1,7 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import axios from 'axios';
-
-const API = axios.create({ baseURL: 'https://medical-app-backend-production-fdef.up.railway.app/api' });
+import { loadNearbyPlaces, escapeMapText, openNearbyMaps } from '../../utils/livePlaces';
 
 const TRAVEL_MODES = [
   { key: 'driving',   label: '🚗 Drive',  gmaps: 'driving'   },
@@ -19,7 +17,8 @@ export default function NearbyChemists() {
   const [search, setSearch]         = useState('');
   const [only24hr, setOnly24hr]     = useState(false);
   const [onlyDelivery, setDelivery] = useState(false);
-  const [loading, setLoading]       = useState(true);
+  const [loading, setLoading]       = useState(false);
+  const [lookupError, setLookupError] = useState('');
   const [travelMode, setTravelMode] = useState('walking');
   const [manualAddr, setManualAddr] = useState('');
   const [showManual, setShowManual] = useState(false);
@@ -30,16 +29,21 @@ export default function NearbyChemists() {
   const markersRef  = useRef([]);
   const userMarker  = useRef(null);
 
-  useEffect(() => { loadShops(); loadLeaflet(); detectLocation(); }, []);
+  useEffect(() => { loadLeaflet(); detectLocation(); }, []);
+  useEffect(() => {
+    if (!userLocation) return;
+    const controller = new AbortController();
+    setSelected(null); setShops([]); setFiltered([]); setLookupError(''); setLoading(true);
+    loadNearbyPlaces('pharmacy', userLocation, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setShops(data); })
+      .catch(() => { if (!controller.signal.aborted) setLookupError('Map directory temporarily unavailable. Try again or open Google Maps.'); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [userLocation]);
   useEffect(() => { applyFilters(); }, [shops, search, only24hr, onlyDelivery]);
   useEffect(() => { if (mapLoaded && mapRef.current && !mapInst.current) initMap(); }, [mapLoaded]);
-  useEffect(() => { if (mapInst.current && filtered.length > 0) updateMarkers(); }, [filtered, mapLoaded, selected]);
+  useEffect(() => { if (mapInst.current) updateMarkers(); }, [filtered, mapLoaded, selected]);
   useEffect(() => { placeUserMarker(); }, [userLocation, mapLoaded]);
-
-  const loadShops = async () => {
-    try { const r = await API.get('/chemists/'); setShops(r.data); setFiltered(r.data); }
-    catch {} finally { setLoading(false); }
-  };
 
   const loadLeaflet = () => {
     if (window.L) { setMapLoaded(true); return; }
@@ -66,7 +70,7 @@ export default function NearbyChemists() {
     if (!manualAddr.trim()) return;
     setGeocoding(true);
     try {
-      const res  = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(manualAddr + ', Jaipur, India')}&limit=1`);
+      const res  = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(manualAddr)}&limit=1`);
       const data = await res.json();
       if (data.length > 0) {
         const loc = { lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon) };
@@ -111,7 +115,7 @@ export default function NearbyChemists() {
     markersRef.current = [];
 
     filtered.forEach(shop => {
-      if (!shop.latitude || !shop.longitude) return;
+      if (shop.latitude == null || shop.longitude == null) return;
       const isSel  = selected?.id === shop.id;
       const is24   = shop.is_24hrs;
       const bg     = is24 ? '#e63946' : isSel ? '#2d6a4f' : '#f4a261';
@@ -126,10 +130,10 @@ export default function NearbyChemists() {
       const marker = L.marker([parseFloat(shop.latitude), parseFloat(shop.longitude)], { icon })
         .addTo(mapInst.current)
         .bindPopup(`<div style="font-family:DM Sans,sans-serif;min-width:200px">
-          <b style="font-size:14px">${shop.name}</b><br/>
-          <span style="font-size:11px;color:#666">📍 ${shop.address}</span><br/>
-          <span style="font-size:11px">📞 ${shop.phone}</span><br/>
-          <span style="font-size:11px">⏰ ${shop.is_24hrs ? '🔴 Open 24 Hours' : shop.open_time + ' – ' + shop.close_time}</span><br/>
+          <b style="font-size:14px">${escapeMapText(shop.name || 'Not listed')}</b><br/>
+          <span style="font-size:11px;color:#666">📍 ${escapeMapText(shop.address || 'Not listed')}</span><br/>
+          <span style="font-size:11px">📞 ${escapeMapText(shop.phone || 'Not listed')}</span><br/>
+          <span style="font-size:11px">⏰ ${escapeMapText(shop.is_24hrs ? '24h listed (confirm)' : shop.opening_hours || 'Hours not listed')}</span><br/>
           ${shop.home_delivery ? '<span style="font-size:11px;color:#2d6a4f">🛵 Home Delivery</span>' : ''}
         </div>`);
 
@@ -140,7 +144,7 @@ export default function NearbyChemists() {
 
   const focusShop = (shop) => {
     setSelected(shop);
-    if (!mapInst.current || !shop.latitude) return;
+    if (!mapInst.current || shop.latitude == null) return;
     mapInst.current.setView([parseFloat(shop.latitude), parseFloat(shop.longitude)], 16);
     markersRef.current.find(m => m.shop.id === shop.id)?.marker.openPopup();
   };
@@ -149,7 +153,7 @@ export default function NearbyChemists() {
     if (!userLocation) { alert('Please set your location first!'); return; }
     const mode = TRAVEL_MODES.find(m => m.key === travelMode)?.gmaps || 'walking';
     const url  = `https://www.google.com/maps/dir/?api=1&origin=${userLocation.lat},${userLocation.lng}&destination=${selected.latitude},${selected.longitude}&travelmode=${mode}&dir_action=navigate`;
-    window.open(url, '_blank');
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   const applyFilters = () => {
@@ -173,7 +177,7 @@ export default function NearbyChemists() {
 
       <div style={{ marginBottom:16 }}>
         <h1 style={{ fontFamily:'var(--font-display)', fontSize:28, marginBottom:4 }}>💊 Nearby Chemists</h1>
-        <p style={{ color:'var(--text-muted)' }}>{filtered.length} medical shops · Select a shop and get directions</p>
+        <p style={{ color:'var(--text-muted)' }}>{filtered.length} mapped pharmacies / chemists within 4 km · Select a shop for directions</p>
       </div>
 
       {/* Location bar */}
@@ -187,9 +191,9 @@ export default function NearbyChemists() {
       {showManual && (
         <div className="card animate-slide" style={{ marginBottom:12 }}>
           <div className="card-body" style={{ padding:'14px 18px' }}>
-            <div style={{ fontSize:14, fontWeight:600, marginBottom:8 }}>📝 Enter your address:</div>
+            <div style={{ fontSize:14, fontWeight:600, marginBottom:8 }}>📝 Enter a locality or public landmark:</div>
             <div style={{ display:'flex', gap:10 }}>
-              <input className="form-control" placeholder="e.g. Vaishali Nagar or Sector 5, Mansarovar"
+              <input className="form-control" placeholder="e.g. Jayanagar, Bengaluru"
                 value={manualAddr} onChange={e => setManualAddr(e.target.value)}
                 onKeyDown={e => e.key==='Enter' && geocodeAddress()} />
               <button className="btn btn-primary" onClick={geocodeAddress} disabled={geocoding}>{geocoding?'⏳':'🔍 Search'}</button>
@@ -199,6 +203,8 @@ export default function NearbyChemists() {
         </div>
       )}
 
+      <p style={{ fontSize:12, color:'var(--text-muted)', marginBottom:12 }}>Listings from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> via <a href="https://overpass.private.coffee/" target="_blank" rel="noreferrer">Private.coffee (privacy policy)</a>. Approximate location is used for lookup; opening hours, delivery and medicine stock must be confirmed with the shop.</p>
+      {lookupError && <div role="status" style={{ color:'#b45309', marginBottom:12 }}>{lookupError} <button className="btn btn-sm btn-outline" onClick={() => openNearbyMaps('pharmacy', userLocation)}>Search Google Maps</button></div>}
       {/* Filters */}
       <div className="card" style={{ marginBottom:12 }}>
         <div className="card-body" style={{ padding:'12px 18px' }}>
@@ -207,15 +213,15 @@ export default function NearbyChemists() {
               value={search} onChange={e => setSearch(e.target.value)} />
             <label style={{ display:'flex', alignItems:'center', gap:6, fontSize:13, cursor:'pointer', padding:'7px 14px', background: only24hr?'#fff0f0':'var(--bg)', borderRadius:8, border:'1px solid var(--border)' }}>
               <input type="checkbox" checked={only24hr} onChange={e => setOnly24hr(e.target.checked)} />
-              🔴 Open 24 Hours
+              🔴 24h listed (confirm)
             </label>
             <label style={{ display:'flex', alignItems:'center', gap:6, fontSize:13, cursor:'pointer', padding:'7px 14px', background: onlyDelivery?'var(--success-light)':'var(--bg)', borderRadius:8, border:'1px solid var(--border)' }}>
               <input type="checkbox" checked={onlyDelivery} onChange={e => setDelivery(e.target.checked)} />
               🛵 Home Delivery
             </label>
             <div style={{ display:'flex', gap:6, marginLeft:'auto', alignItems:'center', fontSize:12 }}>
-              <div style={{ width:11,height:11,borderRadius:3,background:'#e63946'}}/> Open 24h &nbsp;
-              <div style={{ width:11,height:11,borderRadius:3,background:'#f4a261'}}/> Regular &nbsp;
+              <div style={{ width:11,height:11,borderRadius:3,background:'#e63946'}}/> 24h listed &nbsp;
+              <div style={{ width:11,height:11,borderRadius:3,background:'#f4a261'}}/> Other / unknown &nbsp;
               <div style={{ width:11,height:11,borderRadius:3,background:'#2d6a4f'}}/> Selected
             </div>
           </div>
@@ -230,7 +236,7 @@ export default function NearbyChemists() {
           <div className="card-header" style={{ flexShrink:0 }}><h2>Chemists ({filtered.length})</h2></div>
           <div style={{ overflowY:'auto', flex:1 }}>
             {loading ? <div className="loading-center"><div className="spinner"/></div>
-            : filtered.length===0 ? <div className="empty-state"><div className="empty-icon">💊</div><h3>No shops found</h3></div>
+            : filtered.length===0 ? <div className="empty-state"><div className="empty-icon">💊</div><h3>{!userLocation ? 'Set your location' : lookupError ? 'Lookup unavailable' : shops.length ? 'No shops match your filters' : 'No mapped shops found'}</h3>{userLocation && <button className="btn btn-sm btn-outline" onClick={() => openNearbyMaps('pharmacy', userLocation)}>Search Google Maps</button>}</div>
             : filtered.map(sh => (
               <div key={sh.id} onClick={() => focusShop(sh)} style={{
                 padding:'11px 14px', borderBottom:'1px solid var(--border)', cursor:'pointer',
@@ -249,7 +255,7 @@ export default function NearbyChemists() {
                       {sh.has_ayurvedic && <span style={{ fontSize:10, padding:'1px 6px', borderRadius:99, background:'#f0fff4', color:'#16a34a', fontWeight:600 }}>🌿 Ayurvedic</span>}
                     </div>
                   </div>
-                  <div style={{ fontSize:11, color:'#f4a261', fontWeight:600, flexShrink:0 }}>⭐{sh.rating}</div>
+                  <div style={{ fontSize:11, color:'#f4a261', fontWeight:600, flexShrink:0 }}>{sh.distance_km != null ? sh.distance_km + ' km' : ''}</div>
                 </div>
               </div>
             ))}
@@ -268,11 +274,11 @@ export default function NearbyChemists() {
                   <div style={{ flex:1 }}>
                     <h3 style={{ fontSize:16, fontWeight:700, marginBottom:2 }}>{selected.name}</h3>
                     <div style={{ fontSize:13, color:'var(--text-muted)' }}>📍 {selected.address}</div>
-                    <div style={{ fontSize:13, color:'var(--text-muted)' }}>👤 {selected.owner_name} &nbsp;·&nbsp; 📞 {selected.phone}</div>
+                    <div style={{ fontSize:13, color:'var(--text-muted)' }}>📞 {selected.phone || 'Phone not listed'}</div>
                     <div style={{ fontSize:13, marginTop:4 }}>
                       {selected.is_24hrs
-                        ? <span style={{ color:'#e63946', fontWeight:600 }}>🔴 Open 24 Hours</span>
-                        : <span>⏰ {selected.open_time} – {selected.close_time}</span>}
+                        ? <span style={{ color:'#e63946', fontWeight:600 }}>🔴 24h listed (confirm)</span>
+                        : <span>⏰ {selected.opening_hours || 'Hours not listed'}</span>}
                     </div>
                     <div style={{ display:'flex', gap:6, marginTop:8, flexWrap:'wrap' }}>
                       {selected.home_delivery && <span style={{ padding:'3px 10px', borderRadius:99, fontSize:12, background:'var(--success-light)', color:'var(--primary)', fontWeight:600 }}>🛵 Home Delivery</span>}

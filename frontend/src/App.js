@@ -118,6 +118,11 @@ export default function App() {
 
           <Route path="*" element={<Navigate to="/" />} />
         </Routes>
+        {process.env.REACT_APP_DEMO === 'true' && (
+          <footer role="note" style={{ color: '#64748b', textAlign: 'center', padding: '8px 16px', fontSize: '11px' }}>
+            Educational demo · Fictional data only · Not for medical decisions
+          </footer>
+        )}
 
       </BrowserRouter>
     </AppProvider>
