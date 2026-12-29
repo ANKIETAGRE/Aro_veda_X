@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
-import { patientAPI } from '../../utils/api';
+import { loadNearbyPlaces, escapeMapText, openNearbyMaps } from '../../utils/livePlaces';
 
 const TYPE_COLORS = {
+  'Hospital':         '#2d6a4f',
   'Government':      '#2d6a4f',
   'Super Specialty': '#1d3557',
   'Multi Specialty': '#4895ef',
@@ -30,7 +31,8 @@ export default function NearbyHospitals() {
   const [search, setSearch]             = useState('');
   const [typeFilter, setTypeFilter]     = useState('All');
   const [emergencyOnly, setEmergency]   = useState(false);
-  const [loading, setLoading]           = useState(true);
+  const [loading, setLoading]           = useState(false);
+  const [lookupError, setLookupError]   = useState('');
   const [travelMode, setTravelMode]     = useState('driving');
   const [manualAddr, setManualAddr]     = useState('');
   const [showManual, setShowManual]     = useState(false);
@@ -42,23 +44,20 @@ export default function NearbyHospitals() {
   const userMarker  = useRef(null);
 
   useEffect(() => { loadLeaflet(); detectLocation(); }, []);
-  useEffect(() => { loadHospitals(userLocation); }, [userLocation]);
+  useEffect(() => {
+    if (!userLocation) return;
+    const controller = new AbortController();
+    setSelected(null); setHospitals([]); setFiltered([]); setLookupError(''); setLoading(true);
+    loadNearbyPlaces('hospital', userLocation, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setHospitals(data); })
+      .catch(() => { if (!controller.signal.aborted) setLookupError('Map directory temporarily unavailable. Try again or open Google Maps.'); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [userLocation]);
   useEffect(() => { applyFilters(); }, [hospitals, search, typeFilter, emergencyOnly]);
   useEffect(() => { if (mapLoaded && mapRef.current && !mapInstance.current) initMap(); }, [mapLoaded]);
-  useEffect(() => { if (mapInstance.current && filtered.length > 0) updateMarkers(); }, [filtered, mapLoaded, selected]);
+  useEffect(() => { if (mapInstance.current) updateMarkers(); }, [filtered, mapLoaded, selected]);
   useEffect(() => { placeUserMarker(); }, [userLocation, mapLoaded]);
-
-  const loadHospitals = async (loc) => {
-    setLoading(true);
-    try { 
-      const r = loc 
-        ? await patientAPI.getNearbyHospitals(loc.lat, loc.lng, 15) // default radius 15km
-        : await patientAPI.getHospitals();
-      setHospitals(r.data); 
-      setFiltered(r.data); 
-    }
-    catch {} finally { setLoading(false); }
-  };
 
   const loadLeaflet = () => {
     if (window.L) { setMapLoaded(true); return; }
@@ -92,7 +91,7 @@ export default function NearbyHospitals() {
     if (!manualAddr.trim()) return;
     setGeocoding(true);
     try {
-      const q = encodeURIComponent(manualAddr + ', Jaipur, Rajasthan, India');
+      const q = encodeURIComponent(manualAddr);
       const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${q}&limit=1`);
       const data = await res.json();
       if (data.length > 0) {
@@ -153,7 +152,7 @@ export default function NearbyHospitals() {
     markersRef.current = [];
 
     filtered.forEach(h => {
-      if (!h.latitude || !h.longitude) return;
+      if (h.latitude == null || h.longitude == null) return;
       const color = TYPE_COLORS[h.hospital_type] || '#666';
       const emoji = TYPE_EMOJI[h.hospital_type] || '🏥';
       const isSel = selected?.id === h.id;
@@ -168,13 +167,13 @@ export default function NearbyHospitals() {
       const marker = L.marker([parseFloat(h.latitude), parseFloat(h.longitude)], { icon })
         .addTo(mapInstance.current)
         .bindPopup(`<div style="font-family:DM Sans,sans-serif;min-width:200px">
-          <b style="font-size:14px">${h.name}</b><br/>
-          <span style="font-size:11px;color:${color};font-weight:600">${h.hospital_type}</span><br/>
+          <b style="font-size:14px">${escapeMapText(h.name || 'Not listed')}</b><br/>
+          <span style="font-size:11px;color:${color};font-weight:600">${escapeMapText(h.hospital_type || 'Not listed')}</span><br/>
           <hr style="margin:5px 0;border:none;border-top:1px solid #eee"/>
-          <span style="font-size:12px">📍 ${h.address}</span><br/>
-          <span style="font-size:12px">📞 ${h.phone}</span><br/>
-          <span style="font-size:12px">⏰ ${h.timings}</span><br/>
-          ${h.has_emergency ? '<span style="font-size:12px;color:#e63946">🚨 Emergency Available</span>' : ''}
+          <span style="font-size:12px">📍 ${escapeMapText(h.address || 'Not listed')}</span><br/>
+          <span style="font-size:12px">📞 ${escapeMapText(h.phone || 'Not listed')}</span><br/>
+          <span style="font-size:12px">⏰ ${escapeMapText(h.timings || 'Not listed')}</span><br/>
+          ${h.has_emergency ? '<span style="font-size:12px;color:#e63946">🚨 Emergency service listed (confirm)</span>' : ''}
         </div>`);
 
       marker.on('click', () => focusHospital(h));
@@ -196,7 +195,7 @@ export default function NearbyHospitals() {
 
     // This URL opens Google Maps with exact turn-by-turn directions
     const url = `https://www.google.com/maps/dir/?api=1&origin=${origin}&destination=${destination}&travelmode=${mode}&dir_action=navigate`;
-    window.open(url, '_blank');
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   const applyFilters = () => {
@@ -212,12 +211,12 @@ export default function NearbyHospitals() {
 
   const focusHospital = (h) => {
     setSelected(h);
-    if (!mapInstance.current || !h.latitude) return;
+    if (!mapInstance.current || h.latitude == null) return;
     mapInstance.current.setView([parseFloat(h.latitude), parseFloat(h.longitude)], 15);
     markersRef.current.find(m => m.hospital.id === h.id)?.marker.openPopup();
   };
 
-  const hospitalTypes = ['All','Government','Super Specialty','Multi Specialty','Private','Nursing Home','Clinic'];
+  const hospitalTypes = ['All','Hospital','Clinic'];
 
   const locInfo = {
     detecting: { bg:'#fff3e0', color:'#b45309', icon:'⏳', text:'Detecting your location...' },
@@ -239,8 +238,8 @@ export default function NearbyHospitals() {
       <div style={{ marginBottom:16, padding:'14px 20px', background:'linear-gradient(135deg,#7f1d1d,#dc2626)', borderRadius:14, display:'flex', alignItems:'center', gap:16, flexWrap:'wrap', animation:'emergencyPulse 2.5s infinite' }}>
         <div style={{ fontSize:34 }}>🚑</div>
         <div style={{ flex:1 }}>
-          <div style={{ fontWeight:800, fontSize:15, color:'white', marginBottom:2 }}>Emergency? Call Ambulance Now</div>
-          <div style={{ fontSize:12, color:'rgba(255,255,255,0.8)' }}>Tap a number — your phone dialer opens instantly, just like Google Maps directions</div>
+          <div style={{ fontWeight:800, fontSize:15, color:'white', marginBottom:2 }}>Emergency in India? Call emergency services</div>
+          <div style={{ fontSize:12, color:'rgba(255,255,255,0.8)' }}>India emergency numbers. Elsewhere, call the local emergency number.</div>
         </div>
         <div style={{ display:'flex', gap:8, flexWrap:'wrap' }}>
           <a href="tel:102" className="amb-btn"
@@ -257,7 +256,7 @@ export default function NearbyHospitals() {
       {/* Header */}
       <div style={{ marginBottom:14 }}>
         <h1 style={{ fontFamily:'var(--font-display)', fontSize:28, marginBottom:4 }}>🗺️ Nearby Hospitals</h1>
-        <p style={{ color:'var(--text-muted)' }}>{filtered.length} hospitals · Select a hospital to call its ambulance or get directions</p>
+        <p style={{ color:'var(--text-muted)' }}>{filtered.length} mapped hospitals / clinics within 8 km · Select for details and directions</p>
       </div>
 
       {/* Location bar */}
@@ -272,10 +271,10 @@ export default function NearbyHospitals() {
       {showManual && (
         <div className="card animate-slide" style={{ marginBottom:12 }}>
           <div className="card-body" style={{ padding:'14px 18px' }}>
-            <div style={{ fontSize:14, fontWeight:600, marginBottom:8 }}>📝 Enter your home / current address:</div>
+            <div style={{ fontSize:14, fontWeight:600, marginBottom:8 }}>📝 Enter a locality or public landmark:</div>
             <div style={{ display:'flex', gap:10 }}>
               <input className="form-control"
-                placeholder="e.g. Vaishali Nagar, Jaipur  or  12, Sector 5, Mansarovar"
+                placeholder="e.g. Jayanagar, Bengaluru"
                 value={manualAddr}
                 onChange={e => setManualAddr(e.target.value)}
                 onKeyDown={e => e.key === 'Enter' && geocodeAddress()} />
@@ -285,12 +284,14 @@ export default function NearbyHospitals() {
               <button className="btn btn-outline" onClick={() => setShowManual(false)}>Cancel</button>
             </div>
             <p style={{ fontSize:12, color:'var(--text-muted)', marginTop:6 }}>
-              💡 Include area name or landmark for best results. Press Enter to search.
+              Use a public landmark or general area, not a private address. Press Enter to search.
             </p>
           </div>
         </div>
       )}
 
+      <p style={{ fontSize:12, color:'var(--text-muted)', marginBottom:12 }}>Listings from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a> via <a href="https://overpass.private.coffee/" target="_blank" rel="noreferrer">Private.coffee (privacy policy)</a>. Approximate location is used for lookup. Confirm services and opening hours directly; not a real-time emergency directory.</p>
+      {lookupError && <div role="status" style={{ color:'#b45309', marginBottom:12 }}>{lookupError} <button className="btn btn-sm btn-outline" onClick={() => openNearbyMaps('hospital', userLocation)}>Search Google Maps</button></div>}
       {/* Filters */}
       <div className="card" style={{ marginBottom:12 }}>
         <div className="card-body" style={{ padding:'12px 18px' }}>
@@ -306,7 +307,7 @@ export default function NearbyHospitals() {
             </div>
             <label style={{ display:'flex', alignItems:'center', gap:6, fontSize:13, cursor:'pointer' }}>
               <input type="checkbox" checked={emergencyOnly} onChange={e => setEmergency(e.target.checked)} />
-              🚨 Emergency Only
+              🚨 ER listed only
             </label>
           </div>
         </div>
@@ -314,7 +315,7 @@ export default function NearbyHospitals() {
 
       {/* Color legend */}
       <div style={{ display:'flex', gap:12, flexWrap:'wrap', marginBottom:12 }}>
-        {Object.entries(TYPE_COLORS).map(([type,color]) => (
+        {Object.entries(TYPE_COLORS).filter(([type]) => hospitalTypes.includes(type)).map(([type,color]) => (
           <div key={type} style={{ display:'flex', alignItems:'center', gap:5, fontSize:12 }}>
             <div style={{ width:11,height:11,borderRadius:'50%',background:color }}/>{type}
           </div>
@@ -331,7 +332,7 @@ export default function NearbyHospitals() {
             {loading
               ? <div className="loading-center"><div className="spinner"/></div>
               : filtered.length === 0
-              ? <div className="empty-state"><div className="empty-icon">🏥</div><h3>No hospitals</h3></div>
+              ? <div className="empty-state"><div className="empty-icon">🏥</div><h3>{!userLocation ? 'Set your location' : lookupError ? 'Lookup unavailable' : hospitals.length ? 'No hospitals match your filters' : 'No mapped hospitals found'}</h3>{userLocation && <button className="btn btn-sm btn-outline" onClick={() => openNearbyMaps('hospital', userLocation)}>Search Google Maps</button>}</div>
               : filtered.map(h => (
                 <div key={h.id} onClick={() => focusHospital(h)} style={{
                   padding:'11px 14px', borderBottom:'1px solid var(--border)', cursor:'pointer',
@@ -359,7 +360,7 @@ export default function NearbyHospitals() {
                         </a>
                       )}
                     </div>
-                    <div style={{ fontSize:11, color:'#f4a261', fontWeight:600 }}>⭐{h.rating}</div>
+                    <div style={{ fontSize:11, color:'#f4a261', fontWeight:600 }}>{h.distance_km != null ? h.distance_km + ' km' : ''}</div>
                   </div>
                 </div>
               ))}
@@ -381,7 +382,7 @@ export default function NearbyHospitals() {
                   <div style={{ flex:1 }}>
                     <h3 style={{ fontSize:16, fontWeight:700, marginBottom:2 }}>{selected.name}</h3>
                     <div style={{ fontSize:13, color:'var(--text-muted)' }}>📍 {selected.address}</div>
-                    <div style={{ fontSize:13, color:'var(--text-muted)' }}>📞 {selected.phone} &nbsp;·&nbsp; ⏰ {selected.timings}</div>
+                    <div style={{ fontSize:13, color:'var(--text-muted)' }}>📞 {selected.phone || 'Phone not listed'} &nbsp;·&nbsp; ⏰ {selected.timings || 'Hours not listed'}</div>
                     <div style={{ marginTop:6, display:'flex', gap:6, flexWrap:'wrap' }}>
                       {selected.has_emergency && <span className="badge badge-cancelled">🚨 Emergency</span>}
                       {selected.has_icu       && <span className="badge badge-completed">🏥 ICU</span>}

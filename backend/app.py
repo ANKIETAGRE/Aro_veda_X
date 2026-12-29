@@ -10,6 +10,7 @@ from routes.auth_routes import auth_bp
 from routes.chemist_routes import chemist_bp
 from routes.document_routes import doc_bp
 from routes.chat_routes import chat_bp
+from routes.live_places import live_places_bp
 
 load_dotenv()
 
@@ -32,6 +33,7 @@ def create_app():
     app.register_blueprint(chemist_bp)
     app.register_blueprint(doc_bp)
     app.register_blueprint(chat_bp)
+    app.register_blueprint(live_places_bp)
 
     @app.route('/api/health')
     def health():

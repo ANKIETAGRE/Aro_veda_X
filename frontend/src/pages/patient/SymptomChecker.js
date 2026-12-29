@@ -2,10 +2,8 @@ import { useState, useEffect } from 'react';
 import { patientAPI } from '../../utils/api';
 import { useApp } from '../../context/AppContext';
 import { Link, useNavigate } from 'react-router-dom';
-import axios from 'axios';
 import toast from 'react-hot-toast';
 
-const API = axios.create({ baseURL: (process.env.REACT_APP_API_URL || 'https://medical-app-backend-production-fdef.up.railway.app/api') });
 
 export default function SymptomChecker() {
   const { patientId } = useApp();
@@ -16,8 +14,6 @@ export default function SymptomChecker() {
   const [results, setResults]         = useState(null);
   const [loading, setLoading]         = useState(false);
   const [expanded, setExpanded]       = useState(0);
-  const [chemistShops, setChemistShops] = useState([]);
-  const [loadingShops, setLoadingShops] = useState(false);
 
   useEffect(() => { patientAPI.getSymptoms().then(r => setAllSymptoms(r.data)).catch(()=>{}); }, []);
 
@@ -29,36 +25,12 @@ export default function SymptomChecker() {
 
   const handlePredict = async () => {
     if (selected.length === 0) { toast.error('Please select at least one symptom'); return; }
-    setLoading(true); setResults(null); setChemistShops([]);
+    setLoading(true); setResults(null);
     try {
       const res = await patientAPI.predict({ symptoms: selected, patient_id: patientId });
       setResults(res.data.results);
-      if (res.data.results.length > 0) fetchNearbyChemists();
     } catch { toast.error('Prediction failed. Please try again.'); }
     finally { setLoading(false); }
-  };
-
-  const fetchNearbyChemists = async () => {
-    setLoadingShops(true);
-    try {
-      const res = await API.get('/chemists/');
-      setChemistShops(res.data.slice(0, 6)); // top 6 nearby
-    } catch {} finally { setLoadingShops(false); }
-  };
-
-  const openGoogleMapsForShop = (shop) => {
-    if (!navigator.geolocation) {
-      // Open shop location without directions
-      window.open(`https://www.google.com/maps/search/?api=1&query=${shop.latitude},${shop.longitude}`, '_blank');
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      pos => {
-        const url = `https://www.google.com/maps/dir/?api=1&origin=${pos.coords.latitude},${pos.coords.longitude}&destination=${shop.latitude},${shop.longitude}&travelmode=walking&dir_action=navigate`;
-        window.open(url, '_blank');
-      },
-      () => window.open(`https://www.google.com/maps/search/?api=1&query=${shop.latitude},${shop.longitude}`, '_blank')
-    );
   };
 
   const SEVERITY_COLOR = { Mild:'badge-mild', Moderate:'badge-moderate', Severe:'badge-severe' };
@@ -168,16 +140,16 @@ export default function SymptomChecker() {
                       {/* MEDICINES with availability */}
                       {r.medicines.length > 0 && (
                         <div style={{ marginBottom:16 }}>
-                          <div style={{ fontWeight:600, fontSize:14, marginBottom:10 }}>💊 Suggested Medicines</div>
+                          <div style={{ fontWeight:600, fontSize:14, marginBottom:10 }}>💊 Reference Medicines (Demo)</div>
                           {r.medicines.map((m, j) => (
                             <div key={j} style={{ background:'var(--bg)', borderRadius:10, padding:'12px 14px', marginBottom:8, border:'1px solid var(--border)' }}>
                               <div style={{ display:'flex', justifyContent:'space-between', alignItems:'flex-start' }}>
                                 <div>
                                   <div style={{ fontWeight:600, fontSize:13 }}>{m.name} <span style={{ fontWeight:400, color:'var(--text-muted)', fontSize:12 }}>({m.type})</span></div>
-                                  <div style={{ fontSize:12, color:'var(--text-muted)', marginTop:2 }}>📋 {m.dosage}</div>
+                                  <div style={{ fontSize:12, color:'var(--text-muted)', marginTop:2 }}>Consult a clinician or pharmacist; this demo is not a prescription.</div>
                                 </div>
-                                <span style={{ padding:'3px 10px', borderRadius:99, fontSize:11, background:'var(--success-light)', color:'var(--primary)', fontWeight:600, flexShrink:0, marginLeft:8 }}>
-                                  ✅ Available nearby
+                                <span style={{ padding:'3px 10px', borderRadius:99, fontSize:11, background:'var(--bg)', color:'var(--text-muted)', fontWeight:600, flexShrink:0, marginLeft:8 }}>
+                                  Stock not checked
                                 </span>
                               </div>
                             </div>
@@ -189,36 +161,13 @@ export default function SymptomChecker() {
                       {r.medicines.length > 0 && (
                         <div style={{ marginBottom:16, padding:'14px', background:'linear-gradient(135deg,#d8f3dc,#b7e4c7)', borderRadius:12, border:'1px solid #74c69d' }}>
                           <div style={{ fontWeight:700, fontSize:14, marginBottom:10, color:'#1b4332', display:'flex', justifyContent:'space-between', alignItems:'center' }}>
-                            <span>🏪 Get Medicines From Nearby Chemists</span>
+                            <span>🏪 Find Nearby Chemists</span>
                             <button className="btn btn-sm btn-primary" onClick={() => navigate('/patient/chemists')}>
                               View All Chemists →
                             </button>
                           </div>
 
-                          {loadingShops && <div style={{ textAlign:'center', padding:12 }}><div className="spinner" style={{ width:20, height:20, borderWidth:2 }}/></div>}
-
-                          {!loadingShops && chemistShops.length > 0 && (
-                            <div style={{ display:'grid', gap:8 }}>
-                              {chemistShops.slice(0,4).map(shop => (
-                                <div key={shop.id} style={{ background:'white', borderRadius:8, padding:'10px 12px', display:'flex', justifyContent:'space-between', alignItems:'center', gap:10, boxShadow:'0 1px 4px rgba(0,0,0,0.08)' }}>
-                                  <div style={{ flex:1, minWidth:0 }}>
-                                    <div style={{ fontWeight:600, fontSize:13, marginBottom:2 }}>💊 {shop.name}</div>
-                                    <div style={{ fontSize:11, color:'var(--text-muted)' }}>📍 {shop.area} · ⭐{shop.rating}</div>
-                                    <div style={{ display:'flex', gap:5, marginTop:3 }}>
-                                      {shop.is_24hrs      && <span style={{ fontSize:10, padding:'1px 5px', borderRadius:99, background:'#fff0f0', color:'#e63946', fontWeight:600 }}>🔴 24h</span>}
-                                      {shop.home_delivery && <span style={{ fontSize:10, padding:'1px 5px', borderRadius:99, background:'var(--success-light)', color:'var(--primary)', fontWeight:600 }}>🛵 Delivery</span>}
-                                    </div>
-                                  </div>
-                                  <button
-                                    className="btn btn-sm btn-primary"
-                                    onClick={() => openGoogleMapsForShop(shop)}
-                                    style={{ background:'#1a73e8', flexShrink:0, fontSize:11, padding:'6px 10px' }}>
-                                    🗺️ Directions
-                                  </button>
-                                </div>
-                              ))}
-                            </div>
-                          )}
+                          <p style={{ fontSize:12, color:'#36583e', margin:0 }}>View mapped pharmacies near your location. Call to confirm availability.</p>
                         </div>
                       )}
 
