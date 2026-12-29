@@ -82,6 +82,11 @@ export default function App() {
   return (
     <AppProvider>
       <BrowserRouter>
+        {process.env.REACT_APP_DEMO === 'true' && (
+          <div role="note" style={{ background: '#fff7ed', color: '#7c2d12', textAlign: 'center', padding: '10px 16px', fontSize: '13px', borderBottom: '1px solid #fed7aa' }}>
+            Portfolio demo only. Use fictional information and sample files. Do not enter real personal or medical information or rely on results for healthcare decisions.
+          </div>
+        )}
         <Toaster position="top-right" toastOptions={{
           style: {
             fontFamily: 'DM Sans, sans-serif', fontSize: 14,
